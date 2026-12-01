@@ -56,7 +56,9 @@ function noise(x, z) {
 }
 function ground(x, z) {
   return (
-    0.4 * Math.sin(x * 0.025 + z * 0.018) + noise(x * 0.03, z * 0.03) * 0.65
+    0.4 * Math.sin(x * 0.025 + z * 0.018) +
+    noise(x * 0.03, z * 0.03) * 0.65 +
+    noise(x * 0.33 + 11, z * 0.33 + 11) * 0.16
   );
 }
 const floorG = new THREE.PlaneGeometry(1600, 1600, 160, 160);
@@ -67,10 +69,17 @@ for (let i = 0; i < fp.count; i++) {
   const x = fp.getX(i),
     z = fp.getZ(i);
   fp.setY(i, ground(x, z) - 0.6);
-  const c = new THREE.Color("#b66d43").lerp(
-    new THREE.Color("#d29260"),
-    noise(x * 0.06, z * 0.06),
-  );
+  // Layered desert pavement: broad dune tone, mid-scale mottling, fine grain,
+  // dark gibber patches, pale wash drifts and a littered apron at the base.
+  const d = Math.hypot(x, z),
+    broad = noise(x * 0.06, z * 0.06),
+    mid = noise(x * 0.35 + 40, z * 0.35 + 40),
+    fine = noise(x * 1.4 + 90, z * 1.4 + 90);
+  const c = new THREE.Color("#b66d43").lerp(new THREE.Color("#d29260"), broad);
+  if (mid < 0.34) c.lerp(new THREE.Color("#8d4e33"), (0.34 - mid) * 1.8);
+  if (mid > 0.72) c.lerp(new THREE.Color("#e0b183"), (mid - 0.72) * 1.6);
+  c.offsetHSL(0, 0, (fine - 0.5) * 0.06);
+  if (d < 95) c.lerp(new THREE.Color("#a3563a"), Math.max(0, 1 - d / 95) * 0.5);
   fc.push(c.r, c.g, c.b);
 }
 floorG.setAttribute("color", new THREE.Float32BufferAttribute(fc, 3));
@@ -87,56 +96,81 @@ const rockG = new THREE.BufferGeometry(),
   verts = [],
   indices = [],
   colors = [];
-const segments = 240,
-  rings = 46;
+const segments = 260,
+  rings = 64;
+// Rain-runoff flutes around the whole circumference: [angle, width, depth].
+const flutes = [];
+for (let f = 0; f < 22; f++)
+  flutes.push([
+    (f / 22) * Math.PI * 2 + hash(f, 31) * 0.22,
+    0.05 + hash(f, 32) * 0.09,
+    0.35 + hash(f, 33) * 0.75,
+  ]);
 for (let j = 0; j <= rings; j++) {
   const t = j / rings;
-  // Steep walls give way to the broad, rounded summit, rather than an ellipsoid.
-  const r =
-    t < 0.62
-      ? 1 - 0.055 * (t / 0.62)
-      : Math.pow(Math.cos((((t - 0.62) / 0.38) * Math.PI) / 2), 0.65) * 0.945;
+  // Steep walls, a rolled shoulder, then the broad undulating summit -
+  // never an ellipsoid puck.
+  // A small radius floor keeps the apex ring non-degenerate, so summit
+  // normals stay clean instead of collapsing to a black cap.
+  const r = Math.max(
+    t < 0.58
+      ? 1 - 0.045 * (t / 0.58)
+      : Math.pow(
+          Math.max(Math.cos((((t - 0.58) / 0.42) * Math.PI) / 2), 0),
+          0.75,
+        ) * 0.955,
+    0.02,
+  );
   for (let i = 0; i <= segments; i++) {
     const a = (i / segments) * Math.PI * 2,
       c = Math.cos(a),
       s = Math.sin(a);
+    // Elongated plan: one blunt end, one gently tapered.
+    const taper =
+      1 - 0.14 * Math.max(0, c) * Math.sin(Math.min(t * 3, 1) * Math.PI * 0.5);
     const x0 = 31 * Math.sign(c) * Math.pow(Math.abs(c), 0.78);
-    const z0 = 12.2 * Math.sign(s) * Math.pow(Math.abs(s), 0.82);
+    const z0 = 12.2 * Math.sign(s) * Math.pow(Math.abs(s), 0.82) * taper;
+    // Asymmetric crown: the blunt end stands higher, the plateau undulates.
+    const xr = x0 * r;
     const crown =
-      17.6 +
-      0.8 * Math.cos(x0 * r * 0.075) +
-      0.3 * Math.sin(x0 * r * 0.16) -
-      2.0 * THREE.MathUtils.smoothstep(x0 * r, 1, 30);
-    let channels = 0;
-    for (const [cx, w, depth] of [
-      [-23, 1.0, 0.6],
-      [-17, 0.7, 0.9],
-      [-9, 1.1, 0.45],
-      [-2, 0.45, 1.0],
-      [4, 0.7, 0.65],
-      [13, 1.3, 0.8],
-      [22, 0.65, 0.5],
-    ])
-      channels +=
-        depth *
-        Math.exp(-Math.pow((x0 - cx + Math.sin(t * 4 + cx) * 0.25) / w, 2));
-    const groove =
-      (channels * Math.pow(Math.max(0, s), 1.4) * 1.8 +
-        Math.pow(0.5 + 0.5 * Math.sin(a * 93 + noise(a * 19, t * 9) * 2), 22) *
-          0.13) *
+      17.4 +
+      1.5 * THREE.MathUtils.smoothstep(-xr, 4, 26) +
+      0.9 * Math.cos(xr * 0.075) +
+      0.4 * Math.sin(xr * 0.16 + 1.2) -
+      2.1 * THREE.MathUtils.smoothstep(xr, 1, 30);
+    // Vertical runoff fluting, strongest mid-wall, fading at base and crown.
+    let groove = 0;
+    for (const [fa, w, depth] of flutes) {
+      let da = Math.abs(a - fa);
+      if (da > Math.PI) da = 2 * Math.PI - da;
+      groove += depth * Math.exp(-Math.pow(da / w, 2));
+    }
+    groove *= Math.pow(Math.sin(t * Math.PI), 0.8);
+    groove +=
+      Math.pow(0.5 + 0.5 * Math.sin(a * 118 + noise(a * 19, t * 9) * 2.4), 22) *
+      0.12 *
       Math.sin(t * Math.PI);
+    // Strata: three faint ledges step the walls.
+    const ledge =
+      0.014 * THREE.MathUtils.smoothstep(t, 0.16, 0.2) +
+      0.014 * THREE.MathUtils.smoothstep(t, 0.33, 0.37) +
+      0.014 * THREE.MathUtils.smoothstep(t, 0.48, 0.52);
+    const rr = r * (1 - groove * 0.045 - ledge);
     const wobble =
       (0.14 * Math.sin(a * 9 + t * 3) + 0.09 * Math.sin(a * 17 - t * 4)) * r;
-    const x = x0 * (r - groove * 0.026) + wobble,
-      z = z0 * (r - groove * 0.065),
+    const x = x0 * rr + wobble,
+      z = z0 * rr + wobble * 0.4,
       y = t * crown;
     verts.push(x, y, z);
+    // Iron-oxide patina: darker varnish washes down the flutes, faint bands
+    // ring the walls.
     const n = noise(a * 13, t * 13);
-    const color = new THREE.Color("#975d48").lerp(
-      new THREE.Color("#b78261"),
-      n * 0.16 + t * 0.12,
+    const band = 0.5 + 0.5 * Math.sin(t * 52 + noise(a * 4, t * 26) * 4);
+    const color = new THREE.Color("#8e4a33").lerp(
+      new THREE.Color("#b87a56"),
+      n * 0.22 + t * 0.1 + band * 0.08,
     );
-    color.multiplyScalar(1 - groove * 0.2);
+    color.multiplyScalar(1 - Math.min(groove * 0.3, 0.42));
     colors.push(color.r, color.g, color.b);
     if (j < rings && i < segments) {
       const k = j * (segments + 1) + i;
@@ -158,7 +192,7 @@ rockG.computeVertexNormals();
 const rockMat = new THREE.MeshStandardMaterial({
   vertexColors: true,
   roughness: 1,
-  side: THREE.DoubleSide,
+  side: THREE.FrontSide,
 });
 const contact = new THREE.Mesh(
   new THREE.CircleGeometry(1, 100),
@@ -176,6 +210,34 @@ scene.add(contact);
 const monolith = new THREE.Mesh(rockG, rockMat);
 monolith.rotation.y = -0.13;
 scene.add(monolith);
+
+// Talus: weathered blocks shed from the walls give the base its scale.
+const boulderG = new THREE.IcosahedronGeometry(1, 1);
+{
+  const bp = boulderG.attributes.position;
+  for (let i = 0; i < bp.count; i++) {
+    const bvx = bp.getX(i),
+      bvy = bp.getY(i),
+      bvz = bp.getZ(i);
+    const d = 1 + (noise(bvx * 2.3 + 5, bvz * 2.3 + bvy) - 0.5) * 0.55;
+    bp.setXYZ(i, bvx * d, bvy * d * 0.72, bvz * d);
+  }
+  boulderG.computeVertexNormals();
+}
+const boulderMats = ["#7c4030", "#935237", "#6b3a2c"].map(
+  (col) => new THREE.MeshStandardMaterial({ color: col, roughness: 1 }),
+);
+for (let i = 0; i < 46; i++) {
+  const a = hash(i, 21) * Math.PI * 2,
+    rad = 1.08 + hash(i, 22) * 0.5;
+  const x = 31 * Math.cos(a) * rad + (hash(i, 23) - 0.5) * 6,
+    z = 12.2 * Math.sin(a) * rad * 1.2 + (hash(i, 24) - 0.5) * 4;
+  const b = new THREE.Mesh(boulderG, boulderMats[i % 3]);
+  b.position.set(x, ground(x, z) - 0.3 + hash(i, 25) * 0.3, z);
+  b.rotation.set(hash(i, 26) * 3, hash(i, 27) * 6, hash(i, 28) * 3);
+  b.scale.setScalar(0.35 + Math.pow(hash(i, 29), 1.6) * 2.1);
+  scene.add(b);
+}
 
 // The distant domed range is only an illustrative horizon silhouette.
 const domeMat = new THREE.MeshStandardMaterial({
@@ -222,6 +284,23 @@ for (let i = 0; i < 250; i++) {
   tuft.rotation.y = i;
   tuft.scale.setScalar(0.45 + hash(i, 2) * 0.8);
   scene.add(tuft);
+}
+// Gibber pebbles: small scattered stones give the plain a sense of scale.
+const pebG = new THREE.DodecahedronGeometry(0.4, 0),
+  pebMats = ["#7d4a33", "#96592f", "#6b4a3a"].map(
+    (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 1 }),
+  );
+for (let i = 0; i < 420; i++) {
+  const a = hash(i, 41) * Math.PI * 2,
+    r = 30 + Math.pow(hash(i, 42), 0.6) * 320,
+    x = Math.cos(a) * r,
+    z = Math.sin(a) * r,
+    peb = new THREE.Mesh(pebG, pebMats[i % 3]);
+  peb.position.set(x, ground(x, z) - 0.55, z);
+  peb.rotation.set(hash(i, 43) * 3, hash(i, 44) * 3, hash(i, 45) * 3);
+  const s = 0.25 + hash(i, 46) * 1.1;
+  peb.scale.set(s, s * 0.6, s);
+  scene.add(peb);
 }
 // Desert oaks provide parallax around the plain, not an invented village.
 const trunkMat = new THREE.MeshStandardMaterial({
@@ -386,6 +465,15 @@ function setChapter(i) {
   eye.fromArray(c.eye);
   if (innerWidth >= 760) eye.multiplyScalar(0.72);
   aim.fromArray(c.look);
+  if (innerHeight < 480) {
+    // Short landscape screens: come closer and aim lower, so the rock fills
+    // the clear middle band above the compact edge overlays.
+    eye.multiplyScalar(0.78);
+    aim.y = Math.min(aim.y, 5);
+  } else if (innerWidth < 760) {
+    // Narrow portrait: lift the rock clear of the caption card.
+    aim.y = Math.min(aim.y, 2.5);
+  }
   const dir = aim.clone().sub(eye).normalize();
   entryYaw = Math.atan2(-dir.x, -dir.z);
   entryPitch = Math.asin(dir.y);
