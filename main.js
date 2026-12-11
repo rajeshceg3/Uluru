@@ -492,7 +492,7 @@ window.__soundscape = soundscape;
 setChapter(0);
 resize();
 function tick(now) {
-  const dt = Math.min((now - lastTime) / 1000, 0.05);
+  const dt = Math.max(0, Math.min((now - lastTime) / 1000, 0.05));
   lastTime = now;
   const c = chapters[chapter],
     k = reduced ? 1 : 1 - Math.exp(-dt * 2);
